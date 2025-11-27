@@ -38,8 +38,8 @@ namespace InventoryService.Controllers
             return Ok(item);
         }
 
-        [HttpPost]
         [Authorize(Roles = "Admin")]
+        [HttpPost]
         public async Task<IActionResult> Create(Device device)
         {
             device.DeviceId = Guid.NewGuid();
@@ -56,8 +56,8 @@ namespace InventoryService.Controllers
             return CreatedAtAction(nameof(Get), new { id = device.DeviceId }, device);
         }
 
-        [HttpPut("{id}")]
         [Authorize(Roles = "Admin")]
+        [HttpPut("{id}")]
         public async Task<IActionResult> Update(Guid id, Device device)
         {
             var existing = await _repo.Devices.GetByIdAsync(id);
@@ -81,8 +81,8 @@ namespace InventoryService.Controllers
             return NoContent();
         }
 
-        [HttpDelete("{id}")]
         [Authorize(Roles = "Admin")]
+        [HttpDelete("{id}")]
         public async Task<IActionResult> Delete(Guid id)
         {
             var existing = await _repo.Devices.GetByIdAsync(id);

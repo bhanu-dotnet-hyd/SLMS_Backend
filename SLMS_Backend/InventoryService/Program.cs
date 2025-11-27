@@ -11,6 +11,8 @@ using InventoryService.Repositories;
 using Microsoft.OpenApi.Models;
 using System.Security.Claims;
 using System.IdentityModel.Tokens.Jwt;
+using InventoryService.Security;
+using Microsoft.AspNetCore.Authentication;
 
 var builder = WebApplication.CreateBuilder(args);
 
@@ -57,6 +59,9 @@ builder.Services.AddIdentity<IdentityUser, IdentityRole>()
 builder.Services.AddScoped(typeof(IRepository<>), typeof(Shared.Repository.EfRepository<>));
 builder.Services.AddScoped<IUnitOfWork>(sp => new Shared.Repository.UnitOfWork(sp.GetRequiredService<InventoryDbContext>()));
 builder.Services.AddScoped<IRepositoryWrapper, RepositoryWrapper>();
+
+// Add claims transformation to ensure role claims are present
+builder.Services.AddScoped<IClaimsTransformation, RoleClaimsTransformation>();
 
 // MassTransit (RabbitMQ)
 var rabbitHost = builder.Configuration["RabbitMq:Host"] ?? "localhost";

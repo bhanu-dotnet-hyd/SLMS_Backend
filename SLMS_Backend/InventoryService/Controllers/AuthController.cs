@@ -1,14 +1,13 @@
-using System.IdentityModel.Tokens.Jwt;
 using System.Security.Claims;
+using System.IdentityModel.Tokens.Jwt;
+using Microsoft.IdentityModel.Tokens;
 using System.Text;
 using Microsoft.AspNetCore.Mvc;
-using Microsoft.IdentityModel.Tokens;
 using Microsoft.AspNetCore.Authorization;
 using InventoryService.Data;
 using InventoryService.Models;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.AspNetCore.Identity;
-using System.IdentityModel.Tokens;
 
 namespace InventoryService.Controllers
 {
@@ -38,10 +37,9 @@ namespace InventoryService.Controllers
                 return Unauthorized();
 
             var roles = await _userManager.GetRolesAsync(user);
-            var role = roles.FirstOrDefault() ?? "User";
 
-            var token = GenerateJwtToken(user.UserName, role);
-            return Ok(new { access_token = token });
+            var token = await GenerateJwtToken(user.UserName, roles);
+            return Ok(new { access_token = token, roles });
         }
 
         [HttpPost("register")]
@@ -73,7 +71,24 @@ namespace InventoryService.Controllers
             return Ok(new { user.UserName, Role = role });
         }
 
-        private string GenerateJwtToken(string username, string role)
+        // New endpoint to inspect current authenticated user and roles
+        [HttpGet("me")]
+        [Authorize]
+        public async Task<IActionResult> Me()
+        {
+            var name = User.Identity?.Name ?? User.FindFirst(JwtRegisteredClaimNames.Sub)?.Value ?? "";
+            var user = await _userManager.FindByNameAsync(name);
+            if (user == null)
+            {
+                return Unauthorized();
+            }
+
+            var roles = await _userManager.GetRolesAsync(user);
+            var claims = User.Claims.Select(c => new { c.Type, c.Value });
+            return Ok(new { user = user.UserName, roles, claims });
+        }
+
+        private async Task<string> GenerateJwtToken(string username, IEnumerable<string> roles)
         {
             var key = _config["Jwt:Key"] ?? "fallback_dev_key_should_be_long_enough_1234567890";
             var keyBytes = Encoding.ASCII.GetBytes(key);
@@ -85,23 +100,30 @@ namespace InventoryService.Controllers
 
             var tokenHandler = new JwtSecurityTokenHandler();
 
-            // Use standard 'sub' claim and a simple 'role' claim to ensure compatibility
+            // Use standard 'sub' claim and emit name + one claim per role
             var claims = new List<Claim>
             {
                 new Claim(JwtRegisteredClaimNames.Sub, username),
-                new Claim("role", role)
+                new Claim(ClaimTypes.Name, username),
+                new Claim(JwtRegisteredClaimNames.Jti, Guid.NewGuid().ToString())
             };
 
-            var tokenDescriptor = new SecurityTokenDescriptor
+            foreach (var r in roles)
             {
-                Subject = new ClaimsIdentity(claims),
-                Expires = DateTime.UtcNow.AddHours(2),
-                SigningCredentials = new SigningCredentials(new SymmetricSecurityKey(keyBytes), SecurityAlgorithms.HmacSha256)
-            };
+                // emit both claim types for compatibility
+                claims.Add(new Claim("role", r));
+                claims.Add(new Claim(ClaimTypes.Role, r));
+            }
 
-            var token = tokenHandler.CreateToken(tokenDescriptor);
+            var token = new JwtSecurityToken(
+                claims: claims,
+                expires: DateTime.UtcNow.AddHours(2),
+                signingCredentials: new SigningCredentials(new SymmetricSecurityKey(keyBytes), SecurityAlgorithms.HmacSha256)
+            );
+
             return tokenHandler.WriteToken(token);
         }
+
 
         public record LoginRequest(string Username, string Password);
         public record RegisterRequest(string Username, string Password, string Role);
