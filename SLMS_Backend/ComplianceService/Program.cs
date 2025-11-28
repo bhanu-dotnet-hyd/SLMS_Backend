@@ -9,6 +9,7 @@ using ComplianceService.Repositories;
 using Microsoft.OpenApi.Models;
 using System.Security.Claims;
 using System.IdentityModel.Tokens.Jwt;
+using Microsoft.AspNetCore.Authentication;
 
 var builder = WebApplication.CreateBuilder(args);
 
@@ -46,55 +47,76 @@ var complianceConn = builder.Configuration.GetConnectionString("ComplianceConnec
 builder.Services.AddDbContext<ComplianceDbContext>(options =>
     options.UseSqlServer(complianceConn));
 
-// JWT configuration
-var key = Encoding.ASCII.GetBytes(builder.Configuration["Jwt:Key"] ?? "supersecurefallbackkey_that_is_long_enough_123456");
+// ---------------------------
+// JWT configuration (robust)
+// ---------------------------
+// Try both config keys (JWT and Jwt) for compatibility with different services
+var jwtKey = builder.Configuration["JWT:Key"]
+             ?? builder.Configuration["Jwt:Key"]
+             ?? builder.Configuration["JWT:Key"]  // redundant but defensive
+             ?? throw new Exception("Missing JWT:Key or Jwt:Key in configuration");
 
-builder.Services.AddAuthentication(JwtBearerDefaults.AuthenticationScheme)
-    .AddJwtBearer(options =>
+// Convert to bytes (prefer UTF8)
+var keyBytes = Encoding.UTF8.GetBytes(jwtKey);
+
+// Configure authentication
+builder.Services.AddAuthentication(options =>
+{
+    options.DefaultAuthenticateScheme = JwtBearerDefaults.AuthenticationScheme;
+    options.DefaultChallengeScheme = JwtBearerDefaults.AuthenticationScheme;
+})
+.AddJwtBearer(options =>
+{
+    options.RequireHttpsMetadata = false;
+    options.SaveToken = true;
+
+    options.TokenValidationParameters = new TokenValidationParameters
     {
-        options.RequireHttpsMetadata = false;
-        options.SaveToken = true;
+        ValidateIssuerSigningKey = true,
+        IssuerSigningKey = new SymmetricSecurityKey(keyBytes),
 
-        options.TokenValidationParameters = new TokenValidationParameters
+        // If you do want issuer/audience validation, set them in ALL services and enable here
+        ValidateIssuer = false,
+        ValidateAudience = false,
+
+        ValidateLifetime = true,
+        ClockSkew = TimeSpan.Zero,
+
+        // Important: use Name claim that your Auth service emits
+        NameClaimType = ClaimTypes.Name,
+
+        // Important: Auth service emits "role" (and sometimes ClaimTypes.Role). Use "role" so ASP.NET core role checks work.
+        RoleClaimType = "role"
+    };
+
+    // Helpful logging for debug - keeps behavior visible in console
+    options.Events = new JwtBearerEvents
+    {
+        OnMessageReceived = context =>
         {
-            ValidateIssuerSigningKey = true,
-            IssuerSigningKey = new SymmetricSecurityKey(key),
-            ValidateIssuer = false,
-            ValidateAudience = false,
-            ValidateLifetime = true,
-            ClockSkew = TimeSpan.Zero,
-
-            // map claim types to token's 'sub' and 'role'
-            NameClaimType = JwtRegisteredClaimNames.Sub,
-            RoleClaimType = "role"
-        };
-
-        // Logging events
-        options.Events = new JwtBearerEvents
+            Console.WriteLine("ComplianceService Jwt OnMessageReceived");
+            Console.WriteLine("Authorization: " + context.Request.Headers["Authorization"]);
+            return Task.CompletedTask;
+        },
+        OnTokenValidated = context =>
         {
-            OnMessageReceived = context =>
+            Console.WriteLine("ComplianceService Jwt OnTokenValidated");
+            foreach (var c in context.Principal.Claims)
             {
-                Console.WriteLine("ComplianceService Jwt OnMessageReceived");
-                Console.WriteLine("Authorization: " + context.Request.Headers["Authorization"]);
-                return Task.CompletedTask;
-            },
-            OnTokenValidated = context =>
-            {
-                Console.WriteLine("ComplianceService Jwt OnTokenValidated");
-                // show principal claims for debugging
-                foreach (var c in context.Principal.Claims)
-                {
-                    Console.WriteLine($"Claim: {c.Type} = {c.Value}");
-                }
-                return Task.CompletedTask;
-            },
-            OnAuthenticationFailed = context =>
-            {
-                Console.WriteLine("ComplianceService Jwt OnAuthenticationFailed: " + context.Exception?.Message);
-                return Task.CompletedTask;
+                Console.WriteLine($"Claim: {c.Type} = {c.Value}");
             }
-        };
-    });
+            return Task.CompletedTask;
+        },
+        OnAuthenticationFailed = context =>
+        {
+            Console.WriteLine("ComplianceService Jwt OnAuthenticationFailed: " + context.Exception?.Message);
+            return Task.CompletedTask;
+        }
+    };
+});
+
+// Optional: normalize role claims so libraries that expect ClaimTypes.Role still work
+builder.Services.AddScoped<IClaimsTransformation, NormalizeRoleClaimsTransformation>();
 
 builder.Services.AddAuthorization();
 
@@ -163,9 +185,53 @@ using (var scope = app.Services.CreateScope())
     }
 }
 
+// Ensure authentication middleware is added before authorization and controllers
 app.UseAuthentication();
 app.UseAuthorization();
 
 app.MapControllers();
 
 app.Run();
+
+// ---------------------------
+// Claims transformer class
+// ---------------------------
+public class NormalizeRoleClaimsTransformation : IClaimsTransformation
+{
+    // Add/duplicate role claims as ClaimTypes.Role if only "role" exists, and ensure Name is present.
+    public Task<ClaimsPrincipal> TransformAsync(ClaimsPrincipal principal)
+    {
+        if (principal == null) return Task.FromResult(principal);
+        if (!principal.Identity?.IsAuthenticated ?? true) return Task.FromResult(principal);
+
+        var identity = principal.Identity as ClaimsIdentity;
+        if (identity == null) return Task.FromResult(principal);
+
+        // If there's a "role" claim but no ClaimTypes.Role, add duplicates so both work.
+        var hasNamedRole = principal.Claims.Any(c => c.Type == ClaimTypes.Role);
+        var hasJwtRole = principal.Claims.Any(c => c.Type == "role");
+
+        if (!hasNamedRole && hasJwtRole)
+        {
+            var roleClaims = principal.Claims.Where(c => c.Type == "role").ToList();
+            foreach (var rc in roleClaims)
+            {
+                identity.AddClaim(new Claim(ClaimTypes.Role, rc.Value));
+            }
+        }
+
+        // If there's sub but not Name, map it
+        var hasName = principal.Claims.Any(c => c.Type == ClaimTypes.Name);
+        var hasSub = principal.Claims.Any(c => c.Type == JwtRegisteredClaimNames.Sub);
+        if (!hasName && hasSub)
+        {
+            var sub = principal.FindFirst(JwtRegisteredClaimNames.Sub)?.Value;
+            if (!string.IsNullOrEmpty(sub))
+            {
+                identity.AddClaim(new Claim(ClaimTypes.Name, sub));
+            }
+        }
+
+        return Task.FromResult(principal);
+    }
+}

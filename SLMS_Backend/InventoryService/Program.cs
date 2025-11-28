@@ -4,29 +4,35 @@ using Microsoft.IdentityModel.Tokens;
 using System.Text;
 using InventoryService.Data;
 using MassTransit;
-using Shared;
 using Microsoft.AspNetCore.Identity;
 using Shared.Repository;
 using InventoryService.Repositories;
 using Microsoft.OpenApi.Models;
+using InventoryService.Models;
+using Shared;
 using System.Security.Claims;
-using System.IdentityModel.Tokens.Jwt;
-using InventoryService.Security;
-using Microsoft.AspNetCore.Authentication;
 
 var builder = WebApplication.CreateBuilder(args);
 
-// Configuration
+// =========================
+// 1. CONTROLLERS + SWAGGER
+// =========================
 builder.Services.AddControllers();
 builder.Services.AddEndpointsApiExplorer();
+
 builder.Services.AddSwaggerGen(c =>
 {
-    c.SwaggerDoc("v1", new OpenApiInfo { Title = "InventoryService API", Version = "v1" });
+    c.SwaggerDoc("v1", new OpenApiInfo
+    {
+        Title = "InventoryService API",
+        Version = "v1"
+    });
 
+    // Enable "Authorize" button in Swagger
     var securityScheme = new OpenApiSecurityScheme
     {
         Name = "Authorization",
-        Description = "Enter 'Bearer {token}'",
+        Description = "Enter: Bearer {your JWT token}",
         In = ParameterLocation.Header,
         Type = SecuritySchemeType.Http,
         Scheme = "bearer",
@@ -41,29 +47,84 @@ builder.Services.AddSwaggerGen(c =>
     c.AddSecurityDefinition("Bearer", securityScheme);
     c.AddSecurityRequirement(new OpenApiSecurityRequirement
     {
-        { securityScheme, new string[] { } }
+        { securityScheme, new string[] {} }
     });
 });
 
-// DB
-var inventoryConn = builder.Configuration.GetConnectionString("InventoryConnection") ?? throw new System.Exception("Missing connection string");
+// ==============
+// 2. DATABASE
+// ==============
+var inventoryConn = builder.Configuration.GetConnectionString("InventoryConnection")
+    ?? throw new Exception("Missing connection string");
+
 builder.Services.AddDbContext<InventoryDbContext>(options =>
     options.UseSqlServer(inventoryConn));
 
-// Identity
-builder.Services.AddIdentity<IdentityUser, IdentityRole>()
-    .AddEntityFrameworkStores<InventoryDbContext>()
-    .AddDefaultTokenProviders();
 
-// Register repository wrapper and shared components
-builder.Services.AddScoped(typeof(IRepository<>), typeof(Shared.Repository.EfRepository<>));
-builder.Services.AddScoped<IUnitOfWork>(sp => new Shared.Repository.UnitOfWork(sp.GetRequiredService<InventoryDbContext>()));
+// =======================
+// 3. IDENTITY + ROLES
+// =======================
+builder.Services.AddIdentity<IdentityUser, IdentityRole>(options =>
+{
+    options.Password.RequireDigit = false;
+    options.Password.RequireUppercase = false;
+    options.Password.RequireLowercase = false;
+    options.Password.RequireNonAlphanumeric = false;
+})
+.AddEntityFrameworkStores<InventoryDbContext>()
+.AddDefaultTokenProviders();
+
+
+// =======================
+// 4. JWT AUTHENTICATION
+// =======================
+var jwtKey = builder.Configuration["Jwt:Key"]
+    ?? "DEV_ONLY_FALLBACK_KEY_CHANGE_IN_PRODUCTION_1234567890";
+
+var keyBytes = Encoding.UTF8.GetBytes(jwtKey);
+
+builder.Services.AddAuthentication(options =>
+{
+    options.DefaultAuthenticateScheme = JwtBearerDefaults.AuthenticationScheme;
+    options.DefaultChallengeScheme = JwtBearerDefaults.AuthenticationScheme;
+
+})
+.AddJwtBearer(options =>
+{
+    options.RequireHttpsMetadata = false;
+    options.SaveToken = true;
+
+    options.TokenValidationParameters = new TokenValidationParameters
+    {
+        ValidateIssuerSigningKey = true,
+        IssuerSigningKey = new SymmetricSecurityKey(keyBytes),
+
+        ValidateIssuer = false,
+        ValidateAudience = false,
+
+        ValidateLifetime = true,
+        ClockSkew = TimeSpan.Zero,
+
+        NameClaimType = ClaimTypes.Name,
+        RoleClaimType = ClaimTypes.Role
+    };
+});
+
+builder.Services.AddAuthorization();
+
+
+// =======================
+// 5. REPOSITORY PATTERN
+// =======================
+builder.Services.AddScoped(typeof(IRepository<>), typeof(EfRepository<>));
+builder.Services.AddScoped<IUnitOfWork>(sp =>
+    new UnitOfWork(sp.GetRequiredService<InventoryDbContext>()));
 builder.Services.AddScoped<IRepositoryWrapper, RepositoryWrapper>();
 
-// Add claims transformation to ensure role claims are present
-builder.Services.AddScoped<IClaimsTransformation, RoleClaimsTransformation>();
 
-// MassTransit (RabbitMQ)
+// =======================
+// 6. MASS TRANSIT (RabbitMQ)
+// =======================
 var rabbitHost = builder.Configuration["RabbitMq:Host"] ?? "localhost";
 var rabbitUser = builder.Configuration["RabbitMq:Username"] ?? "guest";
 var rabbitPass = builder.Configuration["RabbitMq:Password"] ?? "guest";
@@ -81,187 +142,63 @@ builder.Services.AddMassTransit(cfg =>
     });
 });
 
-// JWT Auth
-var keyBytes = Encoding.ASCII.GetBytes(builder.Configuration["Jwt:Key"] ?? "fallback_dev_key_should_be_long_enough_1234567890");
-builder.Services.AddAuthentication(options =>
-{
-    options.DefaultAuthenticateScheme = JwtBearerDefaults.AuthenticationScheme;
-    options.DefaultChallengeScheme = JwtBearerDefaults.AuthenticationScheme;
-}).AddJwtBearer(options =>
-{
-    options.RequireHttpsMetadata = false;
-    options.SaveToken = true;
-    options.TokenValidationParameters = new TokenValidationParameters
-    {
-        ValidateIssuerSigningKey = true,
-        IssuerSigningKey = new SymmetricSecurityKey(keyBytes),
-        ValidateIssuer = false,
-        ValidateAudience = false,
-        ValidateLifetime = true,
-        ClockSkew = TimeSpan.Zero,
-        // token uses 'sub' and 'role'
-        NameClaimType = JwtRegisteredClaimNames.Sub,
-        RoleClaimType = "role"
-    };
 
-    options.Events = new JwtBearerEvents
-    {
-        OnMessageReceived = ctx =>
-        {
-            Console.WriteLine("Inventory Jwt OnMessageReceived: " + ctx.Request.Headers["Authorization"].ToString());
-            return Task.CompletedTask;
-        },
-        OnTokenValidated = ctx =>
-        {
-            Console.WriteLine("Inventory Jwt OnTokenValidated");
-            return Task.CompletedTask;
-        },
-        OnAuthenticationFailed = ctx =>
-        {
-            Console.WriteLine("Inventory Jwt OnAuthenticationFailed: " + ctx.Exception?.Message);
-            return Task.CompletedTask;
-        }
-    };
-});
-
-builder.Services.AddAuthorization();
-
+// =======================
+// 7. BUILD APPLICATION
+// =======================
 var app = builder.Build();
 
+
+// =======================
+// 8. ENABLE SWAGGER
+// =======================
 if (app.Environment.IsDevelopment())
 {
     app.UseSwagger();
-    app.UseSwaggerUI(c =>
-    {
-        c.RoutePrefix = string.Empty;
-        c.SwaggerEndpoint("/swagger/v1/swagger.json", "InventoryService API v1");
-    });
+    app.UseSwaggerUI();
 }
 
+
+// =======================
+// 9. AUTO MIGRATION + SEEDING
+// =======================
 using (var scope = app.Services.CreateScope())
 {
     var db = scope.ServiceProvider.GetRequiredService<InventoryDbContext>();
-    db.Database.Migrate();
+    await db.Database.MigrateAsync();
 
-    var roleManager = scope.ServiceProvider.GetRequiredService<RoleManager<IdentityRole>>();
     var userManager = scope.ServiceProvider.GetRequiredService<UserManager<IdentityUser>>();
+    var roleManager = scope.ServiceProvider.GetRequiredService<RoleManager<IdentityRole>>();
 
-    var roles = new[] { "Admin", "Finance", "Auditor", "User" };
-    foreach (var r in roles)
-    {
-        if (!await roleManager.RoleExistsAsync(r))
-        {
-            await roleManager.CreateAsync(new IdentityRole(r));
-        }
-    }
+    // Create default roles
+    string[] defaultRoles = { "Admin", "Finance", "Auditor", "User" };
+    foreach (string role in defaultRoles)
+        if (!await roleManager.RoleExistsAsync(role))
+            await roleManager.CreateAsync(new IdentityRole(role));
 
+    // Create Admin user
     var adminUser = await userManager.FindByNameAsync("admin");
     if (adminUser == null)
     {
-        adminUser = new IdentityUser { UserName = "admin", Email = "admin@local" };
-        var res = await userManager.CreateAsync(adminUser, "Password123");
-        if (res.Succeeded)
+        adminUser = new IdentityUser
         {
+            UserName = "admin",
+            Email = "admin@local"
+        };
+
+        var result = await userManager.CreateAsync(adminUser, "Password123!");
+
+        if (result.Succeeded)
             await userManager.AddToRoleAsync(adminUser, "Admin");
-        }
-    }
-
-    if (!db.Licenses.Any())
-    {
-        var l1 = new InventoryService.Models.License
-        {
-            LicenseId = Guid.NewGuid(),
-            ProductName = "Contoso Office",
-            Vendor = "Contoso",
-            LicenseType = "per_user",
-            TotalEntitlements = 100,
-            Assigned = 10,
-            Available = 90,
-            PurchaseDate = DateTime.UtcNow.AddYears(-1),
-            ExpiryDate = DateTime.UtcNow.AddYears(1),
-            Cost = 12000m,
-            Currency = "USD",
-            Notes = "Enterprise agreement"
-        };
-
-        var l2 = new InventoryService.Models.License
-        {
-            LicenseId = Guid.NewGuid(),
-            ProductName = "FabricDB",
-            Vendor = "Fabrikam",
-            LicenseType = "per_device",
-            TotalEntitlements = 200,
-            Assigned = 5,
-            Available = 195,
-            PurchaseDate = DateTime.UtcNow.AddYears(-2),
-            ExpiryDate = null,
-            Cost = 50000m,
-            Currency = "USD",
-            Notes = "Perpetual"
-        };
-
-        db.Licenses.AddRange(l1, l2);
-        db.SaveChanges();
-
-        var d1 = new InventoryService.Models.Device
-        {
-            DeviceId = Guid.NewGuid(),
-            Hostname = "DESKTOP-01",
-            OwnerUserId = "user1",
-            LastSeen = DateTime.UtcNow,
-            InstalledSoftware = new List<InventoryService.Models.InstalledSoftware>
-            {
-                new InventoryService.Models.InstalledSoftware
-                {
-                    Id = Guid.NewGuid(),
-                    ProductName = l1.ProductName,
-                    Version = "2303",
-                    InstallDate = DateTime.UtcNow.AddMonths(-2),
-                    LicenseId = l1.LicenseId
-                }
-            }
-        };
-
-        var d2 = new InventoryService.Models.Device
-        {
-            DeviceId = Guid.NewGuid(),
-            Hostname = "SRV-DB-01",
-            OwnerUserId = "svc_db",
-            LastSeen = DateTime.UtcNow,
-            InstalledSoftware = new List<InventoryService.Models.InstalledSoftware>
-            {
-                new InventoryService.Models.InstalledSoftware
-                {
-                    Id = Guid.NewGuid(),
-                    ProductName = l2.ProductName,
-                    Version = "1.0",
-                    InstallDate = DateTime.UtcNow.AddYears(-1),
-                    LicenseId = null
-                }
-            }
-        };
-
-        db.Devices.AddRange(d1, d2);
-        db.SaveChanges();
-
-        var publisher = scope.ServiceProvider.GetService<MassTransit.IPublishEndpoint>();
-        if (publisher != null)
-        {
-            foreach (var device in new[] { d1, d2 })
-            {
-                foreach (var s in device.InstalledSoftware)
-                {
-                    var ev = new SoftwareInstalledEvent(device.DeviceId, s.LicenseId, s.ProductName, s.Version, s.InstallDate);
-                    await publisher.Publish(ev);
-                }
-            }
-        }
     }
 }
 
+
+// =======================
+// 10. MIDDLEWARE PIPELINE
+// =======================
 app.UseAuthentication();
 app.UseAuthorization();
-
+app.UseStaticFiles();
 app.MapControllers();
-
 app.Run();

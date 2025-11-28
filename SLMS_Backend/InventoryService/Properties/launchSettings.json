@@ -3,10 +3,11 @@
     "InventoryService": {
       "commandName": "Project",
       "launchBrowser": true,
+      "launchUrl": "swagger",
+      "applicationUrl": "https://localhost:54645;http://localhost:54644",
       "environmentVariables": {
         "ASPNETCORE_ENVIRONMENT": "Development"
-      },
-      "applicationUrl": "https://localhost:54645;http://localhost:54648"
+      }
     }
   }
 }

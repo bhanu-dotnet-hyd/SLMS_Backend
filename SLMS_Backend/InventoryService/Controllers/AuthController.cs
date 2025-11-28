@@ -88,40 +88,75 @@ namespace InventoryService.Controllers
             return Ok(new { user = user.UserName, roles, claims });
         }
 
+        //private async Task<string> GenerateJwtToken(string username, IEnumerable<string> roles)
+        //{
+        //    var key = _config["Jwt:Key"] ?? "fallback_dev_key_should_be_long_enough_1234567890";
+        //    var keyBytes = Encoding.ASCII.GetBytes(key);
+        //    if (keyBytes.Length < 32) // 256 bits
+        //    {
+        //        key = "fallback_dev_key_should_be_long_enough_1234567890";
+        //        keyBytes = Encoding.ASCII.GetBytes(key);
+        //    }
+
+        //    var tokenHandler = new JwtSecurityTokenHandler();
+
+        //    // Use standard 'sub' claim and emit name + one claim per role
+        //    var claims = new List<Claim>
+        //    {
+        //        new Claim(JwtRegisteredClaimNames.Sub, username),
+        //        new Claim(ClaimTypes.Name, username),
+        //        new Claim(JwtRegisteredClaimNames.Jti, Guid.NewGuid().ToString())
+        //    };
+
+        //    foreach (var r in roles)
+        //    {
+        //        // emit both claim types for compatibility
+        //        claims.Add(new Claim("role", r));
+        //        claims.Add(new Claim(ClaimTypes.Role, r));
+        //    }
+
+        //    var token = new JwtSecurityToken(
+        //        claims: claims,
+        //        expires: DateTime.UtcNow.AddHours(2),
+        //        signingCredentials: new SigningCredentials(new SymmetricSecurityKey(keyBytes), SecurityAlgorithms.HmacSha256)
+        //    );
+
+        //    return tokenHandler.WriteToken(token);
+        //}
+
         private async Task<string> GenerateJwtToken(string username, IEnumerable<string> roles)
         {
-            var key = _config["Jwt:Key"] ?? "fallback_dev_key_should_be_long_enough_1234567890";
-            var keyBytes = Encoding.ASCII.GetBytes(key);
-            if (keyBytes.Length < 32) // 256 bits
-            {
-                key = "fallback_dev_key_should_be_long_enough_1234567890";
-                keyBytes = Encoding.ASCII.GetBytes(key);
-            }
+            var issuer = _config["JWT:Issuer"];
+            var audience = _config["JWT:Audience"];
+            var key = _config["JWT:Key"];
 
-            var tokenHandler = new JwtSecurityTokenHandler();
+            var keyBytes = Encoding.UTF8.GetBytes(key);
+            var signingKey = new SymmetricSecurityKey(keyBytes);
 
-            // Use standard 'sub' claim and emit name + one claim per role
             var claims = new List<Claim>
-            {
-                new Claim(JwtRegisteredClaimNames.Sub, username),
-                new Claim(ClaimTypes.Name, username),
-                new Claim(JwtRegisteredClaimNames.Jti, Guid.NewGuid().ToString())
-            };
+    {
+        new Claim(JwtRegisteredClaimNames.Sub, username),
+        new Claim(ClaimTypes.Name, username),
+        new Claim(JwtRegisteredClaimNames.Jti, Guid.NewGuid().ToString())
+    };
 
             foreach (var r in roles)
             {
-                // emit both claim types for compatibility
                 claims.Add(new Claim("role", r));
                 claims.Add(new Claim(ClaimTypes.Role, r));
             }
 
             var token = new JwtSecurityToken(
+                issuer: issuer,
+                audience: audience,
                 claims: claims,
-                expires: DateTime.UtcNow.AddHours(2),
-                signingCredentials: new SigningCredentials(new SymmetricSecurityKey(keyBytes), SecurityAlgorithms.HmacSha256)
+                expires: DateTime.UtcNow.AddMinutes(
+                    int.Parse(_config["JWT:DurationInMinutes"] ?? "60")
+                ),
+                signingCredentials: new SigningCredentials(signingKey, SecurityAlgorithms.HmacSha256)
             );
 
-            return tokenHandler.WriteToken(token);
+            return new JwtSecurityTokenHandler().WriteToken(token);
         }
 
 
@@ -129,3 +164,4 @@ namespace InventoryService.Controllers
         public record RegisterRequest(string Username, string Password, string Role);
     }
 }
+    

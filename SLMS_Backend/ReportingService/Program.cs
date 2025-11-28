@@ -30,7 +30,6 @@ builder.Services.AddSwaggerGen(c =>
         BearerFormat = "JWT"
     };
 
-    // MUST be named "Bearer"
     c.AddSecurityDefinition("Bearer", securityScheme);
 
     c.AddSecurityRequirement(new OpenApiSecurityRequirement
@@ -56,8 +55,11 @@ var reportingConn = builder.Configuration.GetConnectionString("ReportingConnecti
 builder.Services.AddDbContext<ReportingDbContext>(options =>
     options.UseSqlServer(reportingConn));
 
-// --- JWT AUTH ---
-var keyBytes = Encoding.ASCII.GetBytes(builder.Configuration["Jwt:Key"] ?? "supersecretkey12345");
+// --- FIXED JWT AUTH (uses JWT: instead of Jwt:) ---
+var jwtKey = builder.Configuration["JWT:Key"]
+    ?? throw new Exception("JWT:Key is missing from appsettings.json");
+
+var keyBytes = Encoding.UTF8.GetBytes(jwtKey);
 var signingKey = new SymmetricSecurityKey(keyBytes);
 
 builder.Services.AddAuthentication(options =>
@@ -74,13 +76,18 @@ builder.Services.AddAuthentication(options =>
     {
         ValidateIssuerSigningKey = true,
         IssuerSigningKey = signingKey,
-        ValidateIssuer = false,
-        ValidateAudience = false,
+
+        // must match AuthService
+        ValidateIssuer = true,
+        ValidateAudience = true,
+        ValidIssuer = builder.Configuration["JWT:Issuer"],
+        ValidAudience = builder.Configuration["JWT:Audience"],
+
         NameClaimType = ClaimTypes.Name,
         RoleClaimType = ClaimTypes.Role
     };
 
-    // Debug logging
+    // Debugging
     options.Events = new JwtBearerEvents
     {
         OnMessageReceived = context =>
@@ -91,6 +98,11 @@ builder.Services.AddAuthentication(options =>
         OnTokenValidated = context =>
         {
             Console.WriteLine("[ReportingService] Token Validated Successfully");
+
+            var claims = context.Principal!.Claims.ToList();
+            foreach (var c in claims)
+                Console.WriteLine($"  CLAIM: {c.Type} = {c.Value}");
+
             return Task.CompletedTask;
         },
         OnAuthenticationFailed = context =>
@@ -169,7 +181,6 @@ using (var scope = app.Services.CreateScope())
     }
 }
 
-// --- ORDER IS IMPORTANT ---
 app.UseAuthentication();
 app.UseAuthorization();
 
